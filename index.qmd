@@ -16,7 +16,7 @@ webr:
 ```{=html}
 <div class="app-hero">
   <h1>Comprar con UVA vs. Alquilar e Invertir</h1>
-  <p>Mirá miles de futuros económicos posibles y descubrí si te conviene más comprar o alquilar.</p>
+  <p>Cargá tus números y el simulador prueba cientos de futuros posibles para la economía argentina. Al final te dice si te conviene más comprar con crédito o alquilar e invertir lo que te sobra.</p>
 </div>
 ```
 
@@ -111,14 +111,69 @@ calcular_utilidad_crra <- function(wealth, gamma) {
   return((wealth^(1 - gamma) - 1) / (1 - gamma))
 }
 
+# Sueldo mensual en USD (0 si estas sin trabajo), igual para comprador e
+# inquilino. Crisis: el sueldo cae un % por mes durante los primeros meses
+# y despues se recupera de a poco hasta donde estaba (ajustado por los
+# aumentos que haya habido en el medio).
+generar_ingresos <- function(shocks, crisis_vector, eventos, p) {
+  n <- p$meses_totales; ingreso <- numeric(n)
+  salario <- p$salario_mensual_inicial_usd; salario_ref <- salario
+  sin_empleo <- 0; en_crisis <- FALSE; meses_crisis <- 0
+  for (mes in 1:n) {
+    ano <- ceiling(mes / 12)
+    crisis <- p$modelar_crisis && crisis_vector[mes]
+    if (crisis && !en_crisis) { en_crisis <- TRUE; meses_crisis <- 1
+    } else if (!crisis && en_crisis) { en_crisis <- FALSE
+    } else if (crisis) { meses_crisis <- meses_crisis + 1 }
+    if (p$modelar_eventos_vida && mes %% 12 == 1 && ano <= p$plazo_anos) {
+      if (eventos$perdida_empleo[ano]) {
+        sin_empleo <- eventos$meses_desempleo[ano]
+      } else if (eventos$aumento_significativo[ano]) {
+        f <- 1 + p$magnitud_aumento_significativo
+        salario <- salario * f; salario_ref <- salario_ref * f
+      } else if (eventos$cambio_carrera[ano]) {
+        salario <- salario * (1 - p$caida_temporal_cambio_carrera)
+      }
+    }
+    if (sin_empleo == 0 && mes %% 12 == 1 && mes > 1 && !crisis) {
+      f <- 1 + p$crecimiento_salario_anual_usd + shocks$salario[mes] * p$salario_volatilidad_anual
+      salario <- salario * f; salario_ref <- salario_ref * f
+    }
+    if (crisis && meses_crisis <= p$meses_caida_salario_crisis) {
+      salario <- salario * (1 - p$caida_salario_mensual_crisis)
+    } else if (!crisis && salario < salario_ref) {
+      salario <- min(salario_ref, salario * (1 + p$recuperacion_salario_mensual))
+    }
+    if (sin_empleo > 0) { ingreso[mes] <- 0; sin_empleo <- sin_empleo - 1 } else ingreso[mes] <- salario
+  }
+  ingreso
+}
+
+# Multiplicador del alquiler en USD: en crisis el alquiler medido en dolares
+# baja (los contratos en pesos quedan atras del dolar) y despues se recupera.
+generar_factor_alquiler <- function(crisis_vector, p) {
+  n <- p$meses_totales; f <- numeric(n); fac <- 1; en_crisis <- FALSE; meses_crisis <- 0
+  for (mes in 1:n) {
+    crisis <- p$modelar_crisis && crisis_vector[mes]
+    if (crisis && !en_crisis) { en_crisis <- TRUE; meses_crisis <- 1
+    } else if (!crisis && en_crisis) { en_crisis <- FALSE
+    } else if (crisis) { meses_crisis <- meses_crisis + 1 }
+    if (crisis && meses_crisis <= p$meses_caida_salario_crisis) fac <- fac * (1 - p$caida_alquiler_mensual_crisis)
+    else if (!crisis && fac < 1) fac <- min(1, fac * (1 + p$recuperacion_alquiler_mensual))
+    f[mes] <- fac
+  }
+  f
+}
+
 simular_compra_completa <- function(sim_id, shocks, crisis_vector, eventos, p) {
   valor_propiedad_actual <- p$valor_propiedad_usd
-  salario_mensual <- p$salario_mensual_inicial_usd
-  salario_base_pre_crisis <- salario_mensual
+  sobre_tc <- 1  # devaluacion extra de las crisis, que se revierte de a poco
   deuda_uva <- p$monto_credito_usd
   inversiones_comprador <- p$ahorros_excedentes_usd
   base_costo_inv <- inversiones_comprador
-  deuda_emergencia <- 0; uva_index <- 1; tipo_cambio <- 1
+  # Si los ahorros no alcanzan para anticipo + escritura, lo que falta se
+  # pide prestado (deuda de emergencia), en vez de regalarselo al comprador.
+  deuda_emergencia <- p$faltante_compra_usd; uva_index <- 1; tipo_cambio <- 1
   tasa_real_mensual <- p$tasa_real_uva_anual / 12
   n_pagos <- p$meses_totales
   cuota_mensual_uva <- if (tasa_real_mensual > 0)
@@ -130,22 +185,19 @@ simular_compra_completa <- function(sim_id, shocks, crisis_vector, eventos, p) {
   meses_en_stress_total <- 0L
   uva_intervenido_meses <- 0L
   utilidad_acumulada <- 0
-  patrimonio_neto[1] <- valor_propiedad_actual - deuda_uva + inversiones_comprador
-  meses_sin_empleo_restantes <- 0; en_crisis_actual <- FALSE; meses_en_crisis <- 0
+  patrimonio_neto[1] <- valor_propiedad_actual - deuda_uva + inversiones_comprador - deuda_emergencia
+  en_crisis_actual <- FALSE; meses_en_crisis <- 0
   
   for (mes in 1:p$meses_totales) {
     ano_actual <- ceiling(mes / 12)
     crisis_este_mes <- if (p$modelar_crisis) crisis_vector[mes] else FALSE
     if (crisis_este_mes && !en_crisis_actual) {
       en_crisis_actual <- TRUE; meses_en_crisis <- 1
-      salario_base_pre_crisis <- salario_mensual
       if (shocks$salto_ocurre[mes]) {
         magnitud_salto <- shocks$salto_magnitud[mes]
         tipo_cambio <- tipo_cambio * (1 + magnitud_salto)
-        salario_mensual <- salario_mensual / (1 + magnitud_salto * 0.80)
+        sobre_tc <- sobre_tc * (1 + magnitud_salto)
       }
-      salario_mensual <- salario_mensual * (1 - p$caida_salario_real_crisis)
-      salario_base_pre_crisis <- salario_mensual
       valor_propiedad_actual <- valor_propiedad_actual * (1 - p$caida_inmobiliario_crisis)
       if (runif(1) < p$prob_gobierno_interviene_uva)
         uva_intervenido_meses <- p$duracion_intervencion_uva_meses
@@ -157,21 +209,21 @@ simular_compra_completa <- function(sim_id, shocks, crisis_vector, eventos, p) {
     inflacion_mes <- max(0.001, base_inflacion + shock_inflacion)
     base_tc <- inflacion_mes + (p$desviacion_ppp_anual / 12)
     if (crisis_este_mes) base_tc <- base_tc + (p$devaluacion_adicional_crisis / p$duracion_crisis_meses_media)
-    shock_tc <- shocks$tc[mes] * p$desviacion_ppp_volatilidad / 12
+    shock_tc <- shocks$tc[mes] * p$desviacion_ppp_volatilidad / sqrt(12)
     tc_crecimiento <- base_tc + shock_tc
     if (uva_intervenido_meses > 0) { uva_intervenido_meses <- uva_intervenido_meses - 1L
     } else { uva_index <- uva_index * (1 + inflacion_mes) }
     tipo_cambio <- tipo_cambio * (1 + tc_crecimiento)
+    # La devaluacion extra de una crisis se revierte en parte despues
+    # (la inflacion en pesos alcanza al dolar).
+    if (crisis_este_mes) {
+      sobre_tc <- sobre_tc * (1 + p$devaluacion_adicional_crisis / p$duracion_crisis_meses_media)
+    } else if (sobre_tc > 1) {
+      rev <- sobre_tc^(-p$reversion_tc_mensual)
+      tipo_cambio <- tipo_cambio * rev; sobre_tc <- sobre_tc * rev
+    }
     
     if (p$modelar_eventos_vida && mes %% 12 == 1 && ano_actual <= p$plazo_anos) {
-      if (eventos$perdida_empleo[ano_actual]) meses_sin_empleo_restantes <- eventos$meses_desempleo[ano_actual]
-      if (!eventos$perdida_empleo[ano_actual] && eventos$aumento_significativo[ano_actual]) {
-        salario_mensual <- salario_mensual * (1 + p$magnitud_aumento_significativo)
-        salario_base_pre_crisis <- salario_mensual
-      }
-      if (!eventos$perdida_empleo[ano_actual] && eventos$cambio_carrera[ano_actual]) {
-        salario_mensual <- salario_mensual * (1 - p$caida_temporal_cambio_carrera)
-      }
       if (eventos$reparacion_mayor[ano_actual]) {
         costo <- valor_propiedad_actual * p$costo_reparacion_mayor_pct
         if (inversiones_comprador >= costo) inversiones_comprador <- inversiones_comprador - costo
@@ -186,20 +238,11 @@ simular_compra_completa <- function(sim_id, shocks, crisis_vector, eventos, p) {
       }
     }
     
-    if (meses_sin_empleo_restantes > 0) { ingreso_mes <- 0; meses_sin_empleo_restantes <- meses_sin_empleo_restantes - 1
-    } else {
-      if (mes %% 12 == 1 && mes > 1 && !crisis_este_mes) {
-        crecimiento_real <- p$crecimiento_salario_anual_usd + shocks$salario[mes] * p$salario_volatilidad_anual
-        salario_mensual <- salario_mensual * (1 + crecimiento_real)
-        salario_base_pre_crisis <- salario_mensual
-      }
-      if (!crisis_este_mes && salario_mensual < salario_base_pre_crisis) salario_mensual <- min(salario_base_pre_crisis, salario_mensual * 1.02)
-      ingreso_mes <- salario_mensual
-    }
+    ingreso_mes <- shocks$ingreso[mes]
     
     if (!crisis_este_mes || meses_en_crisis > 1) {
       base_apreciacion <- p$apreciacion_propiedad_anual_usd / 12
-      shock_inmob <- shocks$inmobiliario[mes] * p$apreciacion_volatilidad_anual / 12
+      shock_inmob <- shocks$inmobiliario[mes] * p$apreciacion_volatilidad_anual / sqrt(12)
       valor_propiedad_actual <- valor_propiedad_actual * (1 + base_apreciacion + shock_inmob)
     }
     
@@ -285,64 +328,40 @@ simular_alquiler_completa <- function(sim_id, shocks, crisis_vector, eventos, p)
   comision_inicial <- p$alquiler_mensual_inicial_usd * p$comision_inmobiliaria_alquiler
   capital_invertido <- capital_inicial_bruto - comision_inicial - deposito_actual
   base_costo_inv <- max(0, capital_invertido)
-  alquiler_mensual <- p$alquiler_mensual_inicial_usd
-  salario_mensual <- p$salario_mensual_inicial_usd
-  salario_base_pre_crisis <- salario_mensual
+  alquiler_mensual <- p$alquiler_mensual_inicial_usd  # alquiler "normal", sin el efecto crisis
   patrimonio_neto <- numeric(p$meses_totales + 1)
   patrimonio_neto[1] <- capital_invertido + deposito_actual
-  utilidad_acumulada <- 0; meses_sin_empleo_restantes <- 0; total_costos_mudanza <- 0
+  utilidad_acumulada <- 0; total_costos_mudanza <- 0
   en_crisis_actual <- FALSE; meses_en_crisis <- 0; ya_vendio_panico <- FALSE
   valor_max_portfolio <- capital_invertido
   
   for (mes in 1:p$meses_totales) {
     ano_actual <- ceiling(mes / 12)
     crisis_este_mes <- if (p$modelar_crisis) crisis_vector[mes] else FALSE
+    f_alq <- shocks$factor_alquiler[mes]
     if (crisis_este_mes && !en_crisis_actual) {
       en_crisis_actual <- TRUE; meses_en_crisis <- 1
-      salario_base_pre_crisis <- salario_mensual
-      if (shocks$salto_ocurre[mes]) {
-        magnitud_salto <- shocks$salto_magnitud[mes]
-        salario_mensual <- salario_mensual / (1 + magnitud_salto * 0.80)
-      }
-      salario_mensual <- salario_mensual * (1 - p$caida_salario_real_crisis)
-      salario_base_pre_crisis <- salario_mensual
     } else if (!crisis_este_mes && en_crisis_actual) { en_crisis_actual <- FALSE
     } else if (crisis_este_mes) { meses_en_crisis <- meses_en_crisis + 1 }
     
     if (p$modelar_eventos_vida && mes %% 12 == 1 && ano_actual <= p$plazo_anos) {
-      if (eventos$perdida_empleo[ano_actual]) meses_sin_empleo_restantes <- eventos$meses_desempleo[ano_actual]
-      if (!eventos$perdida_empleo[ano_actual] && eventos$aumento_significativo[ano_actual]) {
-        salario_mensual <- salario_mensual * (1 + p$magnitud_aumento_significativo)
-        salario_base_pre_crisis <- salario_mensual
-      }
-      if (!eventos$perdida_empleo[ano_actual] && eventos$cambio_carrera[ano_actual]) {
-        salario_mensual <- salario_mensual * (1 - p$caida_temporal_cambio_carrera)
-      }
       if (eventos$no_renovacion_alquiler[ano_actual]) {
         capital_invertido <- capital_invertido + deposito_actual
         base_costo_inv <- base_costo_inv + deposito_actual
         alquiler_mensual <- alquiler_mensual * (1 + p$premium_alquiler_nuevo_pct)
-        deposito_actual <- alquiler_mensual * p$deposito_alquiler_meses
-        total_costos_mudanza <- p$costo_mudanza_usd + alquiler_mensual * p$comision_inmobiliaria_alquiler + deposito_actual
+        deposito_actual <- alquiler_mensual * f_alq * p$deposito_alquiler_meses
+        total_costos_mudanza <- p$costo_mudanza_usd + alquiler_mensual * f_alq * p$comision_inmobiliaria_alquiler + deposito_actual
       }
       if (eventos$cambio_espacio[ano_actual] && !eventos$no_renovacion_alquiler[ano_actual]) {
         capital_invertido <- capital_invertido + deposito_actual
         base_costo_inv <- base_costo_inv + deposito_actual
         alquiler_mensual <- alquiler_mensual * (1 + p$aumento_alquiler_upgrade_pct)
-        deposito_actual <- alquiler_mensual * p$deposito_alquiler_meses
-        total_costos_mudanza <- p$costo_mudanza_usd + alquiler_mensual * p$comision_inmobiliaria_alquiler + deposito_actual
+        deposito_actual <- alquiler_mensual * f_alq * p$deposito_alquiler_meses
+        total_costos_mudanza <- p$costo_mudanza_usd + alquiler_mensual * f_alq * p$comision_inmobiliaria_alquiler + deposito_actual
       }
     }
     
-    if (meses_sin_empleo_restantes > 0) { ingreso_mes <- 0; meses_sin_empleo_restantes <- meses_sin_empleo_restantes - 1
-    } else {
-      if (mes %% 12 == 1 && mes > 1 && !crisis_este_mes) {
-        salario_mensual <- salario_mensual * (1 + p$crecimiento_salario_anual_usd + shocks$salario[mes] * p$salario_volatilidad_anual)
-        salario_base_pre_crisis <- salario_mensual
-      }
-      if (!crisis_este_mes && salario_mensual < salario_base_pre_crisis) salario_mensual <- min(salario_base_pre_crisis, salario_mensual * 1.02)
-      ingreso_mes <- salario_mensual
-    }
+    ingreso_mes <- shocks$ingreso[mes]
     
     if (mes %% 12 == 1 && mes > 1) {
       alquiler_mensual <- alquiler_mensual * (1 + p$alquiler_crecimiento_real_anual + shocks$alquiler[mes] * p$alquiler_volatilidad_anual)
@@ -362,7 +381,7 @@ simular_alquiler_completa <- function(sim_id, shocks, crisis_vector, eventos, p)
     }
     if (ya_vendio_panico) retorno_mes <- p$tasa_libre_riesgo_anual / 12
     if (capital_invertido > 0) capital_invertido <- capital_invertido * (1 + retorno_mes)
-    gastos_alquiler_total <- alquiler_mensual + p$expensas_mensual_usd
+    gastos_alquiler_total <- alquiler_mensual * f_alq + p$expensas_mensual_usd
     if (ingreso_mes > 0) {
       flujo_neto <- ingreso_mes * p$tasa_ahorro_pct - gastos_alquiler_total
       capital_invertido <- capital_invertido + flujo_neto
@@ -409,6 +428,8 @@ ejecutar_simulacion_completa <- function(p) {
     shocks$salto_magnitud <- runif(p$meses_totales, p$salto_cambiario_min, p$salto_cambiario_max)
     crisis_vector <- if (p$modelar_crisis) simular_regimen_crisis(p$meses_totales, p$prob_crisis_anual, p$duracion_crisis_meses_media, p$duracion_crisis_meses_sd) else rep(FALSE, p$meses_totales)
     eventos <- if (p$modelar_eventos_vida) generar_eventos_vida(p$plazo_anos, p$prob_perdida_empleo_anual, p$duracion_desempleo_meses_media, p$duracion_desempleo_meses_sd, p$prob_aumento_significativo_anual, p$prob_cambio_carrera, p$prob_reparacion_mayor_anual, p$prob_problema_legal_propiedad, p$prob_no_renovacion_contrato, p$prob_cambio_necesidad_espacio, p$duracion_contrato_anos, p$magnitud_aumento_significativo, p$caida_temporal_cambio_carrera) else NULL
+    shocks$ingreso <- generar_ingresos(shocks, crisis_vector, eventos, p)
+    shocks$factor_alquiler <- generar_factor_alquiler(crisis_vector, p)
     resultados_lista[[idx]] <- simular_compra_completa(sim, shocks, crisis_vector, eventos, p)
     idx <- idx + 1
     resultados_lista[[idx]] <- simular_alquiler_completa(sim, shocks, crisis_vector, eventos, p)
@@ -461,6 +482,7 @@ construir_params <- function(ahorros_actuales_usd, salario_mensual_usd, tasa_aho
     tasa_ahorro_pct = tasa_ahorro_pct, valor_propiedad_usd = valor_propiedad_usd,
     enganche_pct = enganche_pct, enganche_usd = enganche, monto_credito_usd = monto_credito,
     costo_total_compra = costo_total_compra, ahorros_excedentes_usd = ahorros_excedentes,
+    faltante_compra_usd = max(0, costo_total_compra - ahorros_actuales_usd),
     plazo_anos = plazo_anos, meses_totales = meses_totales, tasa_real_uva_anual = tasa_real_uva_anual,
     gastos_escritura_pct = escritura_pct, costos_venta_pct = 0.06, costo_mantenimiento_anual_pct = 0.015,
     impuesto_inmobiliario_anual = 0.01, seguro_hogar_anual_pct = 0.003,
@@ -476,9 +498,11 @@ construir_params <- function(ahorros_actuales_usd, salario_mensual_usd, tasa_aho
     cor_inflacion_tc = 0.80, cor_salario_inflacion = 0.30, cor_inmobiliario_bolsa = 0.40,
     cor_alquiler_inflacion = 0.60, cor_inmobiliario_inflacion = 0.50,
     modelar_crisis = TRUE, prob_crisis_anual = prob_crisis,
-    duracion_crisis_meses_media = 18, duracion_crisis_meses_sd = 6,
+    duracion_crisis_meses_media = 9, duracion_crisis_meses_sd = 3,
     inflacion_crisis_mensual = inflacion_crisis_m, devaluacion_adicional_crisis = 0.25,
-    caida_salario_real_crisis = 0.12, caida_inmobiliario_crisis = 0.25, caida_bolsa_crisis = 0.35,
+    caida_salario_mensual_crisis = 0.05, meses_caida_salario_crisis = 6, recuperacion_salario_mensual = 0.01,
+    caida_alquiler_mensual_crisis = 0.04, recuperacion_alquiler_mensual = 0.01, reversion_tc_mensual = 0.03,
+    caida_inmobiliario_crisis = 0.25, caida_bolsa_crisis = 0.35,
     prob_salto_cambiario_en_crisis = 0.65, salto_cambiario_min = 0.30, salto_cambiario_max = 0.65,
     prob_gobierno_interviene_uva = 0.30, duracion_intervencion_uva_meses = 6L,
     modelar_eventos_vida = TRUE, prob_perdida_empleo_anual = 0.05, duracion_desempleo_meses_media = 4,
@@ -536,7 +560,7 @@ ejecutar_y_mostrar <- function(ahorros_actuales_usd, salario_mensual_usd, tasa_a
   params <- construir_params(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
                               valor_propiedad_usd, enganche_pct, plazo_anos, tasa_real_uva_anual,
                               alquiler_mensual_usd, deposito_meses = 3L, comision_meses = 1L,
-                              ubicacion, crecimiento_salario_anual = 0.08, rendimiento_inversiones,
+                              ubicacion, crecimiento_salario_anual = 0.03, rendimiento_inversiones,
                               n_simulaciones = 500L, escritura_pct = 0.10, escenario,
                               expensas_mensual_usd, salario_declarado_usd = salario_mensual_usd,
                               inflacion_pesos_mensual, inflacion_dolar_anual, prob_crisis_ui)
@@ -620,6 +644,7 @@ ejecutar_y_mostrar <- function(ahorros_actuales_usd, salario_mensual_usd, tasa_a
   final_alquiler <- resultados_final$patrimonio[resultados_final$tipo_clean == "Alquiler"]
   prob_compra_gana <- mean(final_compra > final_alquiler, na.rm = TRUE)
   diferencia_media <- mean(final_compra - final_alquiler, na.rm = TRUE)
+  diferencia_mediana <- median(final_compra - final_alquiler, na.rm = TRUE)
 
   # Break-even year: first year where majority of simulations have compra > alquiler
   prob_por_año <- resultados %>%
@@ -655,7 +680,7 @@ ejecutar_y_mostrar <- function(ahorros_actuales_usd, salario_mensual_usd, tasa_a
   }
 
   cat(sprintf("@@RECOMENDACION@@tipo=%s|diferencia=%.0f|prob=%.0f|prob_alquiler=%.0f|califica=%s|cuota_usd=%.0f|salario_usd=%.0f|salario_minimo_usd=%.0f|propiedad_usd=%.0f|propiedad_max=%.0f|enganche_min_pct=%d|plazo_min_anos=%s@@\n",
-              tipo_reco, abs(diferencia_media), prob_reco, (1 - prob_compra_gana) * 100,
+              tipo_reco, abs(diferencia_mediana), prob_reco, (1 - prob_compra_gana) * 100,
               ifelse(califica_banco, "si", "no"),
               cuota_mensual_credito, salario_mensual_usd, cuota_mensual_credito / tope_ratio,
               valor_propiedad_usd,
@@ -672,9 +697,9 @@ ejecutar_y_mostrar <- function(ahorros_actuales_usd, salario_mensual_usd, tasa_a
   ))
 
   cat(sprintf(
-    "@@PATRIMONIO@@plazo=%d|compra_media=%.0f|compra_q10=%.0f|compra_q90=%.0f|compra_peor=%.0f|alquiler_media=%.0f|alquiler_q10=%.0f|alquiler_q90=%.0f|alquiler_peor=%.0f@@\n",
-    horizonte_efectivo, s_compra$media, s_compra$q10, s_compra$q90, s_compra$peor_5pct,
-    s_alquiler$media, s_alquiler$q10, s_alquiler$q90, s_alquiler$peor_5pct
+    "@@PATRIMONIO@@plazo=%d|compra_mediana=%.0f|compra_q10=%.0f|compra_q90=%.0f|compra_peor=%.0f|alquiler_mediana=%.0f|alquiler_q10=%.0f|alquiler_q90=%.0f|alquiler_peor=%.0f@@\n",
+    horizonte_efectivo, s_compra$mediana, s_compra$q10, s_compra$q90, s_compra$peor_5pct,
+    s_alquiler$mediana, s_alquiler$q10, s_alquiler$q90, s_alquiler$peor_5pct
   ))
 
   anos_cp <- c(5, 10, 15)[c(5, 10, 15) < plazo_anos]
@@ -714,15 +739,15 @@ ejecutar_y_mostrar <- function(ahorros_actuales_usd, salario_mensual_usd, tasa_a
     mutate(diferencia = Compra - Alquiler)
   
   # Plot 1: Compra - Alquiler difference (the "verdict" chart, shown first)
-  media_dif <- mean(diferencias$diferencia, na.rm = TRUE)
+  media_dif <- median(diferencias$diferencia, na.rm = TRUE)
   g_dif <- ggplot(diferencias, aes(x = diferencia / 1000)) +
     geom_histogram(fill = "#8a7cf5", alpha = 0.85, bins = 40) +
     geom_vline(xintercept = 0, linetype = "solid", color = "#ff6b6b", linewidth = 1.2) +
     geom_vline(xintercept = media_dif / 1000, linetype = "dashed", color = "#ffd43b", linewidth = 1) +
     labs(title = "¿Quién te conviene más: comprar o alquilar?",
-         x = "Diferencia en tu patrimonio final (miles USD)", y = "Cantidad de simulaciones") +
+         x = "Cuánto más tenés comprando (miles de USD)", y = "Cantidad de futuros") +
     tema_oscuro(12)
-  cat(sprintf("@@GRAFICOBLURB@@texto=El siguiente gráfico muestra la diferencia de patrimonio final entre comprar y alquilar en cada simulación: cada barra agrupa escenarios según cuánto más (o menos) patrimonio terminaste teniendo por comprar en vez de alquilar. A la derecha de la línea roja, comprar te dejó con más plata; a la izquierda, te fue mejor alquilando.@@\n"))
+  cat(sprintf("@@GRAFICOBLURB@@texto=Cada barra junta futuros posibles según cuánta más (o menos) plata terminaste teniendo por comprar en vez de alquilar. A la derecha de la línea roja, comprar te dejó mejor; a la izquierda, te fue mejor alquilando. La línea amarilla punteada marca el resultado típico.@@\n"))
   print(g_dif)
 
   # Plot 2: patrimonio evolution over time (supporting context: shows how/why the gap grows)
@@ -733,8 +758,8 @@ ejecutar_y_mostrar <- function(ahorros_actuales_usd, salario_mensual_usd, tasa_a
     scale_color_manual(values = c("Compra" = "#339af0", "Alquiler" = "#40c057")) +
     scale_fill_manual(values = c("Compra" = "#339af0", "Alquiler" = "#40c057")) +
     scale_y_continuous(labels = scales::label_dollar(suffix = "K")) +
-    labs(title = "¿Cómo evoluciona tu patrimonio con el tiempo?",
-         x = "Años transcurridos", y = "Patrimonio estimado (miles USD)", color = "Opción", fill = "Opción") +
+    labs(title = "¿Cuánto vas teniendo con los años?",
+         x = "Años", y = "Lo que tenés (miles de USD)", color = "Opción", fill = "Opción") +
     tema_oscuro(12) + theme(legend.position = "bottom")
   if (!is.na(breakeven_ano)) {
     g_evol <- g_evol +
@@ -742,7 +767,7 @@ ejecutar_y_mostrar <- function(ahorros_actuales_usd, salario_mensual_usd, tasa_a
       annotate("text", x = breakeven_ano + 0.4, y = max(patrimonio_por_año$q90) / 1000 * 0.97,
                label = paste0("año ", breakeven_ano), color = "#ffd43b", size = 3.2, hjust = 0)
   }
-  cat(sprintf("@@GRAFICOBLURB@@texto=El siguiente gráfico muestra cómo crecería tu patrimonio a lo largo de los años en cada opción. La línea es el resultado más típico, y las bandas muestran qué tan distintos pueden ser los resultados según cómo se comporte la economía en el camino.@@\n"))
+  cat(sprintf("@@GRAFICOBLURB@@texto=Cómo crecería lo que tenés (casa + ahorros, menos deudas) año a año en cada opción. La línea es el futuro más típico; las bandas muestran qué tan distinto puede salir según cómo le vaya a la economía.@@\n"))
   print(g_evol)
 
   # Plot 3: cuota UVA trajectory in USD
@@ -759,11 +784,11 @@ ejecutar_y_mostrar <- function(ahorros_actuales_usd, salario_mensual_usd, tasa_a
       geom_line(aes(y = mediana), color = "#ffd43b", linewidth = 1.3) +
       geom_hline(yintercept = cuota_traj$mediana[1], linetype = "dashed", color = "#ffffff40", linewidth = 0.7) +
       scale_y_continuous(labels = scales::dollar_format(prefix = "$", suffix = " USD")) +
-      labs(title = "Cuota mensual UVA en USD a lo largo del tiempo",
-           subtitle = "La línea es la mediana; la banda va del percentil 10 al 90",
-           x = "Años transcurridos", y = "Cuota mensual (USD)") +
+      labs(title = "¿Cuánto vas a pagar de cuota, en dólares?",
+           subtitle = "La línea es lo más típico; la banda, lo que pasa en la mayoría de los futuros",
+           x = "Años", y = "Cuota por mes (USD)") +
       tema_oscuro(12)
-    cat("@@GRAFICOBLURB@@texto=La siguiente tabla muestra cómo varía la cuota del crédito UVA en dólares a lo largo del tiempo. Cuando la inflación supera a la devaluación, la cuota en USD sube; cuando hay una devaluación fuerte, la cuota en USD baja. La línea punteada es la cuota inicial de referencia.@@\n")
+    cat("@@GRAFICOBLURB@@texto=La cuota UVA sube con la inflación en pesos. Pasada a dólares, sube cuando los precios aumentan más rápido que el dólar y baja cuando el dólar se dispara. La línea punteada es la cuota típica al final del primer año.@@\n")
     print(g_cuota)
   }
 }
@@ -841,9 +866,9 @@ ejecutar_inversion_y_mostrar <- function(capital_inicial, aporte_mensual, anos, 
     geom_line(aes(y = mediana / 1000), color = "#339af0", linewidth = 1.3) +
     scale_y_continuous(labels = scales::label_dollar(suffix = "K")) +
     labs(title = "¿Cómo crecería tu inversión con el tiempo?",
-         x = "Años transcurridos", y = "Patrimonio estimado (miles USD)") +
+         x = "Años", y = "Lo que tenés (miles de USD)") +
     tema_oscuro(12)
-  cat(sprintf("@@GRAFICOBLURB@@texto=El siguiente gráfico muestra cómo crecería tu inversión a lo largo de los años: la línea es el resultado más típico, y las bandas muestran qué tan distintos pueden ser los resultados según cómo se comporte la economía en el camino.@@\n"))
+  cat(sprintf("@@GRAFICOBLURB@@texto=Cómo crecería tu inversión año a año. La línea es el futuro más típico; las bandas muestran qué tan distinto puede salir según cómo le vaya a la economía.@@\n"))
   print(g_inv)
 }
 
@@ -858,71 +883,71 @@ message("Motor de simulación cargado")
 :::
 
 ::: {.app-card}
-<div class="app-section-title"><span class="dot"></span> Configura tu escenario</div>
+<div class="app-section-title"><span class="dot"></span> Tus números</div>
 
 <div class="slider-grid" id="sliders-comprar">
 
 <div class="slider-group">
-<label>Ahorros actuales <span class="slider-value" id="val-ahorros">$30,000</span></label>
-<input type="range" id="sl-ahorros" min="0" max="200000" step="1000" value="30000">
-<span class="hint">Total disponible en USD</span>
+<label for="sl-ahorros">Ahorros que tenés hoy <span class="slider-value" id="val-ahorros">$30.000</span></label>
+<input type="range" id="sl-ahorros" min="0" max="500000" step="1000" value="30000">
+<span class="hint">Todo lo que tenés juntado, en dólares</span>
 </div>
 
 <div class="slider-group">
-<label>Salario mensual <span class="slider-value" id="val-salario">$2,333</span></label>
-<input type="range" id="sl-salario" min="300" max="10000" step="50" value="2333">
-<span class="hint">Ingreso neto mensual en USD</span>
+<label for="sl-salario">Sueldo mensual <span class="slider-value" id="val-salario">$2.333</span></label>
+<input type="range" id="sl-salario" min="300" max="20000" step="50" value="2333">
+<span class="hint">Lo que te entra por mes en la mano (ya con descuentos), pasado a dólares</span>
 </div>
 
 <div class="slider-group">
-<label>% del salario para vivienda + ahorro <span class="slider-value" id="val-tasa_ahorro">50%</span></label>
+<label for="sl-tasa_ahorro">Parte del sueldo para casa y ahorro <span class="slider-value" id="val-tasa_ahorro">50%</span></label>
 <input type="range" id="sl-tasa_ahorro" min="0" max="100" step="1" value="50">
-<span class="hint">De ese %, una parte va al alquiler o la cuota, y lo que sobra se ahorra/invierte</span>
+<span class="hint">De esta parte sale el alquiler o la cuota. Lo que sobra se ahorra e invierte. El resto del sueldo es para vivir.</span>
 </div>
 
 <div class="slider-group">
-<label>Valor de la propiedad <span class="slider-value" id="val-propiedad">$120,000</span></label>
-<input type="range" id="sl-propiedad" min="20000" max="500000" step="5000" value="120000">
-<span class="hint">Precio en USD</span>
+<label for="sl-propiedad">Valor de la propiedad <span class="slider-value" id="val-propiedad">$120.000</span></label>
+<input type="range" id="sl-propiedad" min="20000" max="1000000" step="5000" value="120000">
+<span class="hint">Precio de la casa o el depto, en dólares</span>
 </div>
 
 <div class="slider-group">
-<label>Anticipo <span class="slider-value" id="val-enganche">20%</span></label>
+<label for="sl-enganche">Anticipo <span class="slider-value" id="val-enganche">20%</span></label>
 <input type="range" id="sl-enganche" min="0" max="80" step="1" value="20">
-<span class="hint">% del valor de la propiedad que pagas de entrada (el resto es el crédito UVA)</span>
+<span class="hint">La parte del precio que ponés vos de entrada. El resto te lo presta el banco.</span>
 </div>
 
 <div class="slider-group">
-<label>Tasa real UVA <span class="slider-value" id="val-tasa_uva">6%</span></label>
+<label for="sl-tasa_uva">Interés del crédito <span class="slider-value" id="val-tasa_uva">6%</span></label>
 <input type="range" id="sl-tasa_uva" min="0" max="15" step="0.5" value="6">
-<span class="hint">Tasa real anual del crédito — la encontrás en la oferta del banco</span>
+<span class="hint">Lo que te cobra el banco por año, aparte de la inflación (en los créditos UVA la cuota ya sube con la inflación). Figura como "tasa" en la oferta del banco.</span>
 </div>
 
 <div class="slider-group">
-<label>Plazo del crédito <span class="slider-value" id="val-plazo">25 años</span></label>
+<label for="sl-plazo">Años para pagar el crédito <span class="slider-value" id="val-plazo">25 años</span></label>
 <input type="range" id="sl-plazo" min="5" max="35" step="1" value="25">
-<span class="hint">Duración del crédito UVA</span>
+<span class="hint">En cuántos años le devolvés la plata al banco</span>
 </div>
 
 <div class="slider-group">
-<label>Alquiler mensual actual <span class="slider-value" id="val-alquiler">$437</span></label>
-<input type="range" id="sl-alquiler" min="100" max="3000" step="10" value="437">
-<span class="hint">En USD</span>
+<label for="sl-alquiler">Alquiler mensual <span class="slider-value" id="val-alquiler">$437</span></label>
+<input type="range" id="sl-alquiler" min="100" max="5000" step="10" value="437">
+<span class="hint">Lo que pagarías por alquilar un lugar parecido al que querés comprar, en dólares</span>
 </div>
 
 <div class="slider-group">
-<label>Expensas mensuales <span class="slider-value" id="val-expensas">$200</span></label>
-<input type="range" id="sl-expensas" min="50" max="800" step="25" value="200">
-<span class="hint">En CABA, expensas típicas de un 2-amb oscilan entre $200-$400 USD/mes</span>
+<label for="sl-expensas">Expensas mensuales <span class="slider-value" id="val-expensas">$200</span></label>
+<input type="range" id="sl-expensas" min="0" max="1500" step="25" value="200">
+<span class="hint">Se pagan igual si alquilás o si comprás. En CABA, un 2 ambientes suele pagar entre 200 y 400 dólares por mes.</span>
 </div>
 
 <div class="slider-group">
-<label>Ubicación</label>
+<label for="sl-ubicacion">Ubicación</label>
 <select class="app-select" id="sl-ubicacion">
   <option value="CABA">CABA</option>
   <option value="GBA" selected>GBA</option>
 </select>
-<span class="hint">CABA: ~3% apreciación anual | GBA: ~0.5%</span>
+<span class="hint">En CABA las propiedades suelen subir más de precio con los años que en el conurbano (GBA)</span>
 </div>
 
 <div class="slider-group">
@@ -932,7 +957,7 @@ message("Motor de simulación cargado")
   <button type="button" class="preset-btn" data-val="1">Empleado público / CERA</button>
 </div>
 <input type="hidden" id="sl-empleado-publico" value="0">
-<span class="hint">Empleados públicos y cuentas CERA califican con cuota hasta 30% del sueldo (vs. 25% para el resto)</span>
+<span class="hint">Si sos empleado público o tenés una cuenta CERA, el banco te deja pagar una cuota de hasta el 30% del sueldo. Al resto, hasta el 25%.</span>
 </div>
 
 </div>
@@ -943,43 +968,43 @@ message("Motor de simulación cargado")
 <div class="slider-grid avanzado-panel" id="avanzado-panel">
 
 <div class="slider-group">
-<label>Escenario macroeconómico</label>
+<label>¿Cómo ves la economía?</label>
 <div class="preset-btns" id="preset-escenario">
-  <button class="preset-btn preset-active" data-val="base">Continuidad</button>
-  <button class="preset-btn" data-val="estabilizacion">Estabilización</button>
-  <button class="preset-btn" data-val="hiperinflacion">Hiperinflación</button>
+  <button class="preset-btn preset-active" data-val="base">Sigue como ahora</button>
+  <button class="preset-btn" data-val="estabilizacion">Se estabiliza</button>
+  <button class="preset-btn" data-val="hiperinflacion">Se descontrola</button>
 </div>
 <input type="hidden" id="sl-escenario" value="base">
-<span class="hint">Elige un perfil macro — ajusta los valores de abajo automáticamente</span>
+<span class="hint">Elegí una opción y los valores de abajo se acomodan solos</span>
 </div>
 
 <div class="slider-group">
-<label>Inflación mensual del peso <span class="slider-value" id="val-inflacion_pesos">4%</span></label>
+<label for="sl-inflacion_pesos">Inflación por mes (en pesos) <span class="slider-value" id="val-inflacion_pesos">4%</span></label>
 <input type="range" id="sl-inflacion_pesos" min="1" max="15" step="0.5" value="4">
-<span class="hint">Tasa mensual promedio del IPC. Continuidad ~4% | Estabilización ~2% | Hiperinflación ~10%</span>
+<span class="hint">Cuánto suben los precios en pesos cada mes, en promedio</span>
 </div>
 
 <div class="slider-group">
-<label>Inflación anual del dólar <span class="slider-value" id="val-inflacion_dolar">3%</span></label>
+<label for="sl-inflacion_dolar">Inflación del dólar por año <span class="slider-value" id="val-inflacion_dolar">3%</span></label>
 <input type="range" id="sl-inflacion_dolar" min="0" max="10" step="0.5" value="3">
-<span class="hint">Cuánto pierde poder de compra el dólar por año (inflación en EE.UU.). Reduce el retorno real de tus inversiones en USD.</span>
+<span class="hint">El dólar también pierde valor con los años, por la inflación de Estados Unidos. Le resta a lo que ganás invirtiendo.</span>
 </div>
 
 <div class="slider-group">
-<label>Retorno nominal de la bolsa</label>
+<label>Cuánto rinden tus inversiones</label>
 <div class="preset-btns" id="preset-rendimiento">
-  <button type="button" class="preset-btn" data-val="3">Conservador 3%</button>
+  <button type="button" class="preset-btn" data-val="3">Prudente 3%</button>
   <button type="button" class="preset-btn preset-active" data-val="7">Moderado 7%</button>
   <button type="button" class="preset-btn" data-val="10">Agresivo 10%</button>
 </div>
 <input type="hidden" id="sl-rendimiento" value="7">
-<span class="hint">Retorno nominal anual en USD. El retorno real = este valor menos la inflación del dólar.</span>
+<span class="hint">Lo que ganás por año invirtiendo en acciones, en dólares. El simulador le descuenta la inflación del dólar.</span>
 </div>
 
 <div class="slider-group">
-<label>Probabilidad de crisis anual <span class="slider-value" id="val-prob_crisis">12%</span></label>
+<label for="sl-prob_crisis">Chance de crisis por año <span class="slider-value" id="val-prob_crisis">12%</span></label>
 <input type="range" id="sl-prob_crisis" min="2" max="30" step="1" value="12">
-<span class="hint">Chance de que ocurra un episodio de crisis (devaluación brusca, caída de salario real) en un año. Argentina históricamente ~10-15%.</span>
+<span class="hint">La probabilidad de que en un año dado haya una crisis: devaluación fuerte y sueldos que no alcanzan. En Argentina pasó más o menos uno de cada ocho años.</span>
 </div>
 
 </div>
@@ -988,39 +1013,39 @@ message("Motor de simulación cargado")
 <div class="slider-grid" id="sliders-invertir" style="display:none">
 
 <div class="slider-group">
-<label>Capital inicial <span class="slider-value" id="val-inv_capital">$30,000</span></label>
-<input type="range" id="sl-inv_capital" min="0" max="200000" step="1000" value="30000">
-<span class="hint">Lo que ya tenés ahorrado, en USD</span>
+<label for="sl-inv_capital">Lo que tenés para invertir hoy <span class="slider-value" id="val-inv_capital">$30.000</span></label>
+<input type="range" id="sl-inv_capital" min="0" max="500000" step="1000" value="30000">
+<span class="hint">En dólares</span>
 </div>
 
 <div class="slider-group">
-<label>Aporte mensual <span class="slider-value" id="val-inv_aporte">$500</span></label>
-<input type="range" id="sl-inv_aporte" min="0" max="5000" step="50" value="500">
-<span class="hint">Cuánto sumás a la inversión cada mes, en USD</span>
+<label for="sl-inv_aporte">Aporte mensual <span class="slider-value" id="val-inv_aporte">$500</span></label>
+<input type="range" id="sl-inv_aporte" min="0" max="10000" step="50" value="500">
+<span class="hint">Cuánto le sumás cada mes, en dólares</span>
 </div>
 
 <div class="slider-group">
-<label>Años a invertir <span class="slider-value" id="val-inv_anos">20 años</span></label>
+<label for="sl-inv_anos">Años a invertir <span class="slider-value" id="val-inv_anos">20 años</span></label>
 <input type="range" id="sl-inv_anos" min="1" max="40" step="1" value="20">
-<span class="hint">Horizonte de la inversión</span>
+<span class="hint">Durante cuánto tiempo vas a dejar la plata invertida</span>
 </div>
 
 <div class="slider-group">
-<label>Crecimiento del aporte <span class="slider-value" id="val-inv_crecaporte">8%</span></label>
+<label for="sl-inv_crecaporte">Cuánto sube tu aporte por año <span class="slider-value" id="val-inv_crecaporte">8%</span></label>
 <input type="range" id="sl-inv_crecaporte" min="0" max="20" step="0.5" value="8">
-<span class="hint">Cuánto aumenta tu aporte mensual cada año</span>
+<span class="hint">Por ejemplo, si cada año te aumentan el sueldo y podés poner un poco más</span>
 </div>
 
 <div class="slider-group">
-<label>Rendimiento esperado <span class="slider-value" id="val-inv_rendimiento">7%</span></label>
+<label for="sl-inv_rendimiento">Rendimiento esperado <span class="slider-value" id="val-inv_rendimiento">7%</span></label>
 <input type="range" id="sl-inv_rendimiento" min="0" max="15" step="0.5" value="7">
-<span class="hint">Ganancia anual esperada sobre lo invertido</span>
+<span class="hint">Cuánto esperás ganar por año, en dólares</span>
 </div>
 
 <div class="slider-group">
-<label>Precisión del cálculo <span class="slider-value" id="val-inv_nsim">500</span></label>
+<label for="sl-inv_nsim">Cantidad de futuros a probar <span class="slider-value" id="val-inv_nsim">500</span></label>
 <input type="range" id="sl-inv_nsim" min="50" max="1000" step="50" value="500">
-<span class="hint">Más alto = resultado más confiable, pero tarda un poco más</span>
+<span class="hint">Más futuros dan un resultado más confiable, pero tarda un poco más</span>
 </div>
 
 </div>
@@ -1031,15 +1056,15 @@ message("Motor de simulación cargado")
 <div class="slider-grid avanzado-panel" id="avanzado-panel-inv">
 
 <div class="slider-group">
-<label>Inflación anual del dólar <span class="slider-value" id="val-inv_inflacion_dolar">3%</span></label>
+<label for="sl-inv_inflacion_dolar">Inflación del dólar por año <span class="slider-value" id="val-inv_inflacion_dolar">3%</span></label>
 <input type="range" id="sl-inv_inflacion_dolar" min="0" max="10" step="0.5" value="3">
-<span class="hint">Reduce el retorno real. Retorno real = retorno nominal − inflación del dólar.</span>
+<span class="hint">El dólar también pierde valor con los años. Se le descuenta a lo que ganás.</span>
 </div>
 
 <div class="slider-group">
-<label>Probabilidad de crisis anual <span class="slider-value" id="val-inv_prob_crisis">8%</span></label>
+<label for="sl-inv_prob_crisis">Chance de crisis por año <span class="slider-value" id="val-inv_prob_crisis">8%</span></label>
 <input type="range" id="sl-inv_prob_crisis" min="2" max="30" step="1" value="8">
-<span class="hint">Chance de un episodio que golpee la bolsa (~35% de caída en 18 meses) en un año dado.</span>
+<span class="hint">La probabilidad de que en un año haya una crisis en la bolsa (las acciones caen alrededor de un tercio en un año y medio)</span>
 </div>
 
 </div>
@@ -1050,7 +1075,7 @@ message("Motor de simulación cargado")
 <div class="run-bar">
 <button id="btn-calcular">Calcular</button>
 <span class="run-spinner" id="run-spinner" aria-hidden="true">🏠</span>
-<span class="run-status" id="run-status">Listo para calcular</span>
+<span class="run-status" id="run-status" role="status" aria-live="polite">Listo para calcular</span>
 </div>
 :::
 
@@ -1091,22 +1116,22 @@ ejecutar_y_mostrar(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
 <script>
 (function () {
   const sliders = {
-    ahorros:      { id: "sl-ahorros",      fmt: v => "$" + Number(v).toLocaleString("en-US") },
-    salario:      { id: "sl-salario",      fmt: v => "$" + Number(v).toLocaleString("en-US") },
+    ahorros:      { id: "sl-ahorros",      fmt: v => "$" + Number(v).toLocaleString("es-AR") },
+    salario:      { id: "sl-salario",      fmt: v => "$" + Number(v).toLocaleString("es-AR") },
     tasa_ahorro:  { id: "sl-tasa_ahorro",  fmt: v => v + "%" },
-    propiedad:    { id: "sl-propiedad",    fmt: v => "$" + Number(v).toLocaleString("en-US") },
+    propiedad:    { id: "sl-propiedad",    fmt: v => "$" + Number(v).toLocaleString("es-AR") },
     enganche:     { id: "sl-enganche",     fmt: v => v + "%" },
     tasa_uva:        { id: "sl-tasa_uva",        fmt: v => v + "%" },
     plazo:           { id: "sl-plazo",           fmt: v => v + " años" },
-    alquiler:        { id: "sl-alquiler",        fmt: v => "$" + Number(v).toLocaleString("en-US") },
-    expensas:        { id: "sl-expensas",        fmt: v => "$" + Number(v).toLocaleString("en-US") },
+    alquiler:        { id: "sl-alquiler",        fmt: v => "$" + Number(v).toLocaleString("es-AR") },
+    expensas:        { id: "sl-expensas",        fmt: v => "$" + Number(v).toLocaleString("es-AR") },
     escenario:       { id: "sl-escenario",       fmt: v => v },
     rendimiento:     { id: "sl-rendimiento",     fmt: v => v + "%" },
     inflacion_pesos: { id: "sl-inflacion_pesos", fmt: v => v + "%" },
     inflacion_dolar: { id: "sl-inflacion_dolar", fmt: v => v + "%" },
     prob_crisis:     { id: "sl-prob_crisis",     fmt: v => v + "%" },
-    inv_capital:          { id: "sl-inv_capital",          fmt: v => "$" + Number(v).toLocaleString("en-US") },
-    inv_aporte:           { id: "sl-inv_aporte",           fmt: v => "$" + Number(v).toLocaleString("en-US") },
+    inv_capital:          { id: "sl-inv_capital",          fmt: v => "$" + Number(v).toLocaleString("es-AR") },
+    inv_aporte:           { id: "sl-inv_aporte",           fmt: v => "$" + Number(v).toLocaleString("es-AR") },
     inv_anos:             { id: "sl-inv_anos",             fmt: v => v + " años" },
     inv_crecaporte:       { id: "sl-inv_crecaporte",       fmt: v => v + "%" },
     inv_rendimiento:      { id: "sl-inv_rendimiento",      fmt: v => v + "%" },
@@ -1224,7 +1249,26 @@ ejecutar_y_mostrar(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
   // comprar-vs-alquilar mode, which is the only one with a down payment.
   const diaUnoCard = document.getElementById("dia-uno-card");
 
-  function fmt(n) { return "$" + Math.round(n).toLocaleString("en-US") + " USD"; }
+  function fmt(n) { return "$" + Math.round(n).toLocaleString("es-AR") + " USD"; }
+
+  // What would make the purchase affordable with the current savings.
+  function sugerenciasNoAlcanza(ahorros, propiedad, enganchePct, escrituraPct) {
+    const tips = [];
+    const propMax = Math.floor(ahorros / (enganchePct + escrituraPct) / 1000 + 1e-9) * 1000;
+    if (propMax >= 20000) tips.push('buscar una propiedad de hasta ' + fmt(propMax));
+    const engMax = Math.floor((ahorros / propiedad - escrituraPct) * 100 + 1e-9);
+    if (engMax >= 0 && engMax < Math.round(enganchePct * 100))
+      tips.push('bajar el anticipo al ' + engMax + '% (el banco te tendría que prestar más)');
+    tips.push('juntar más ahorros');
+    return 'Podés ' + tips.join(', ').replace(/, ([^,]*)$/, ' o $1') + '.';
+  }
+
+  function alcanzaParaComprar() {
+    const ahorros     = Number(document.getElementById(sliders.ahorros.id).value);
+    const propiedad   = Number(document.getElementById(sliders.propiedad.id).value);
+    const enganchePct = Number(document.getElementById(sliders.enganche.id).value) / 100;
+    return ahorros >= propiedad * (enganchePct + 0.10);
+  }
 
   function updateDiaUno() {
     if (!diaUnoCard) return;
@@ -1254,7 +1298,8 @@ ejecutar_y_mostrar(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
       row('Total mínimo para firmar', minimo, alcanzaMin ? 'duno-ok' : 'duno-warn') +
       row('Reserva recomendada (3 meses de salario)', reserva) +
       row('Total recomendado', recomendado, alcanzaRec ? 'duno-ok' : 'duno-warn') +
-      (!alcanzaMin ? '<div class="duno-alert">⚠ Te faltarían ' + fmt(minimo - ahorros) + ' para poder firmar.</div>' :
+      (!alcanzaMin ? '<div class="duno-alert">⚠ Con estos números no te alcanza para comprar: te faltan ' + fmt(minimo - ahorros) +
+        ' para el anticipo y la escritura. ' + sugerenciasNoAlcanza(ahorros, propiedad, enganchePct, escrituraPct) + '</div>' :
        !alcanzaRec ? '<div class="duno-alert-soft">Alcanzás para firmar, pero quedarías sin reserva de emergencia.</div>' : '');
   }
 
@@ -1407,18 +1452,18 @@ ejecutar_y_mostrar(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
       '<div class="rs-card-grid">' +
         '<div class="rs-card rs-card-compra">' +
           '<div class="rs-card-title">Comprando</div>' +
-          '<div class="rs-card-row"><span>Pago inicial (anticipo + escritura)</span><strong>' + usd(f.compra_inicial) + "</strong></div>" +
-          '<div class="rs-card-row"><span>Cuota mensual del crédito</span><strong>' + usd(f.compra_cuota) + "/mes</strong></div>" +
-          '<div class="rs-card-row"><span>Impuestos, seguro y mantenimiento</span><strong>' + usd(f.compra_gastos) + "/mes</strong></div>" +
+          '<div class="rs-card-row"><span>Plata que ponés al principio (anticipo + escritura)</span><strong>' + usd(f.compra_inicial) + "</strong></div>" +
+          '<div class="rs-card-row"><span>Cuota del crédito por mes (hoy)</span><strong>' + usd(f.compra_cuota) + "/mes</strong></div>" +
+          '<div class="rs-card-row"><span>Impuestos, seguro y arreglos</span><strong>' + usd(f.compra_gastos) + "/mes</strong></div>" +
           '<div class="rs-card-row rs-card-row-total"><span>Total pagado en ' + f.plazo + ' años</span><strong>' + usd(f.compra_total) + "</strong></div>" +
-          '<div class="rs-card-note">Incluye cuota + impuestos/seguro/mantenimiento. Al terminar de pagar, la propiedad es tuya.</div>' +
+          '<div class="rs-card-note">Cuota + impuestos, seguro y arreglos, en dólares de hoy. Cuando terminás de pagar, la casa es tuya.</div>' +
         "</div>" +
         '<div class="rs-card rs-card-alquiler">' +
           '<div class="rs-card-title">Alquilando</div>' +
-          '<div class="rs-card-row"><span>Pago inicial (depósito + comisión)</span><strong>' + usd(f.alquiler_inicial) + "</strong></div>" +
+          '<div class="rs-card-row"><span>Plata que ponés al principio (depósito + comisión)</span><strong>' + usd(f.alquiler_inicial) + "</strong></div>" +
           '<div class="rs-card-row"><span>Alquiler mensual</span><strong>' + usd(f.alquiler_cuota) + "/mes</strong></div>" +
           '<div class="rs-card-row rs-card-row-total"><span>Total pagado en ' + f.plazo + ' años</span><strong>' + usd(f.alquiler_total) + "</strong></div>" +
-          '<div class="rs-card-note">No sos dueño de nada, pero pudiste invertir lo que no gastaste.</div>' +
+          '<div class="rs-card-note">No sos dueño de la casa, pero invertiste la plata que no pusiste en comprar.</div>' +
         "</div>" +
       "</div>"
     );
@@ -1430,8 +1475,8 @@ ejecutar_y_mostrar(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
     const tipo = f.tipo in labels ? f.tipo : "empate";
     const noCalifica = tipo === 'comprar' && f.califica === 'no';
     const detalle = tipo === "empate"
-      ? "Comprar te conviene en " + f.prob + " de cada 100 escenarios probados, alquilar en " + f.prob_alquiler + "."
-      : "Terminarías con aproximadamente " + usd(f.diferencia) + " más. Te conviene en " + f.prob + " de cada 100 escenarios probados.";
+      ? "Comprar te conviene en " + f.prob + " de cada 100 futuros que probamos; alquilar, en " + f.prob_alquiler + "."
+      : "En un futuro típico terminarías con unos " + usd(f.diferencia) + " más. Te conviene en " + f.prob + " de cada 100 futuros que probamos.";
     let warning = '';
     if (noCalifica) {
       const propMax   = Number(f.propiedad_max || 0);
@@ -1451,7 +1496,7 @@ ejecutar_y_mostrar(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
       warning = '<div class="rs-no-califica-banner">Para una cuota de ' + usd(f.cuota_usd) +
         '/mes necesitás ganar al menos ' + usd(f.salario_minimo_usd) +
         '/mes. Tu salario actual (' + usd(f.salario_usd) + '/mes) no alcanza.' + tipHtml +
-        '<span class="rs-no-califica-note">El análisis asume que obtenés el crédito de todas formas: los resultados son hipotéticos.</span></div>';
+        '<span class="rs-no-califica-note">Igual hicimos la cuenta como si el banco te diera el crédito, para que veas cómo te iría.</span></div>';
     }
     return (
       '<div class="rs-reco-card">' +
@@ -1480,14 +1525,14 @@ ejecutar_y_mostrar(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
       return (
         '<div class="rs-card">' +
           '<div class="rs-card-title">' + titulo + "</div>" +
-          '<div class="rs-card-row"><span>Lo mas probable</span><strong>' + usd(f[prefix + "_media"]) + "</strong></div>" +
-          '<div class="rs-card-row"><span>Rango normal de resultados</span><strong>' + usd(f[prefix + "_q10"]) + " - " + usd(f[prefix + "_q90"]) + "</strong></div>" +
+          '<div class="rs-card-row"><span>Lo más probable</span><strong>' + usd(f[prefix + "_mediana"]) + "</strong></div>" +
+          '<div class="rs-card-row"><span>Lo normal, entre</span><strong>' + usd(f[prefix + "_q10"]) + " - " + usd(f[prefix + "_q90"]) + "</strong></div>" +
           '<div class="rs-card-row"><span>Si te va muy mal</span><strong>' + usd(f[prefix + "_peor"]) + "</strong></div>" +
         "</div>"
       );
     }
     return (
-      '<div class="rs-section-label">Patrimonio estimado en ' + f.plazo + " años</div>" +
+      '<div class="rs-section-label">Cuánto tendrías en ' + f.plazo + " años (casa + ahorros, menos deudas)</div>" +
       '<div class="rs-card-grid">' + col("Compra", "compra") + col("Alquiler", "alquiler") + "</div>"
     );
   }
@@ -1499,8 +1544,8 @@ ejecutar_y_mostrar(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
   function renderInvResumenCard(f) {
     return (
       '<div class="rs-reco-card">' +
-        '<div class="rs-badge rs-badge-comprar">CRECIMIENTO ESTIMADO</div>' +
-        '<div class="rs-reco-detail">Tu capital podría multiplicarse por ' + f.multiplo + 'x en ' + f.anos + ' años.</div>' +
+        '<div class="rs-badge rs-badge-comprar">CUÁNTO PODRÍA CRECER</div>' +
+        '<div class="rs-reco-detail">Lo que pusiste podría multiplicarse por ' + Number(f.multiplo).toLocaleString('es-AR', { maximumFractionDigits: 1 }) + ' en ' + f.anos + ' años.</div>' +
       "</div>" +
       '<div class="rs-card-grid">' +
         '<div class="rs-card rs-card-compra">' +
@@ -1509,7 +1554,7 @@ ejecutar_y_mostrar(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
           '<div class="rs-card-row"><span>Aporte mensual inicial</span><strong>' + usd(f.aporte) + "/mes</strong></div>" +
           '<div class="rs-card-row"><span>Total aportado en ' + f.anos + ' años</span><strong>' + usd(f.total_aportado) + "</strong></div>" +
           '<div class="rs-card-row rs-card-row-total"><span>Valor final estimado</span><strong>' + usd(f.final_media) + "</strong></div>" +
-          '<div class="rs-card-note">Rango normal de resultados: ' + usd(f.final_q10) + " - " + usd(f.final_q90) + ". Si te va muy mal: " + usd(f.peor) + ".</div>" +
+          '<div class="rs-card-note">Lo normal, entre ' + usd(f.final_q10) + " - " + usd(f.final_q90) + ". Si te va muy mal: " + usd(f.peor) + ".</div>" +
         "</div>" +
       "</div>"
     );
@@ -1526,24 +1571,24 @@ ejecutar_y_mostrar(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
     const meses = Number(f.meses_emergencia);
 
     const ratioColor = ratio < 180 ? '#6fe0a0' : ratio < 250 ? '#ffd43b' : '#ff6b6b';
-    const ratioHint = ratio < 180 ? 'Relación favorable para comprar' : ratio < 250 ? 'Relación moderada' : 'Propiedad cara relativa al alquiler';
+    const ratioHint = ratio < 180 ? 'Comprar está barato comparado con alquilar' : ratio < 250 ? 'Precio razonable comparado con el alquiler' : 'Comprar está caro comparado con alquilar';
 
     const cuotaColor = cuota < 33 ? '#6fe0a0' : cuota < 50 ? '#ffd43b' : '#ff6b6b';
-    const cuotaHint = 'Cuota + impuestos + seguro + mantenimiento como % del ingreso real (indicador de carga financiera, no de elegibilidad bancaria)';
+    const cuotaHint = 'Qué parte de tu sueldo se iría en la cuota, impuestos, seguro y arreglos. Más de un tercio ya aprieta.';
 
     const eligColor = califica ? '#6fe0a0' : '#ff6b6b';
-    const eligText = 'Cuota: ' + cuotaDecl.toFixed(1) + '% del sueldo declarado (máx. ' + topeRatioPct + '%)';
+    const eligText = (califica ? 'Sí. ' : 'No. ') + 'La cuota es el ' + cuotaDecl.toLocaleString('es-AR', { maximumFractionDigits: 1 }) + '% de tu sueldo (el banco acepta hasta ' + topeRatioPct + '%)';
 
     const difSign = dif >= 0 ? '+' : '-';
-    const difText = difSign + '$' + Math.round(Math.abs(dif)).toLocaleString('en-US') + ' USD/mes vs. alquilar';
+    const difText = difSign + '$' + Math.round(Math.abs(dif)).toLocaleString('es-AR') + ' USD/mes vs. alquilar';
 
     const emColor = meses >= 3 ? '#6fe0a0' : meses >= 1 ? '#ffd43b' : '#ff6b6b';
     const emText = emergencia <= 0
-      ? 'Sin reserva tras la compra'
-      : '$' + Math.round(emergencia).toLocaleString('en-US') + ' USD (' + meses.toFixed(1) + ' meses de salario)';
+      ? 'No te queda nada'
+      : '$' + Math.round(emergencia).toLocaleString('es-AR') + ' USD (' + meses.toFixed(1) + ' meses de salario)';
     const emHint = meses < 3
-      ? 'Recomendamos al menos 3 meses de salario como reserva'
-      : 'Suficiente como colchón de emergencia';
+      ? 'Conviene quedarte con al menos 3 sueldos guardados para imprevistos'
+      : 'Te queda un buen colchón para imprevistos';
 
     function ind(label, value, color, hint) {
       return '<div class="rs-ind-item">' +
@@ -1553,11 +1598,11 @@ ejecutar_y_mostrar(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
         '</div>';
     }
     return '<div class="rs-indicadores-card">' +
-      ind('Ratio precio / alquiler', ratio + ' meses', ratioColor, ratioHint) +
-      ind('Cuota / ingreso (real)', cuota.toFixed(1) + '%', cuotaColor, cuotaHint) +
-      ind('Elegibilidad hipotecaria', eligText, eligColor, 'Los bancos argentinos exigen cuota ≤ ' + topeRatioPct + '% del ingreso declarado en AFIP') +
-      ind('Costo mensual extra', difText, '#e8edf5', 'Diferencia de gasto mensual entre comprar y alquilar (las expensas se pagan en ambos casos, así que se cancelan)') +
-      ind('Reserva post-compra', emText, emColor, emHint) +
+      ind('Meses de alquiler que vale la casa', ratio + ' meses', ratioColor, ratioHint) +
+      ind('Cuánto del sueldo se va en la casa', cuota.toFixed(0) + '%', cuotaColor, cuotaHint) +
+      ind('¿Te dan el crédito?', eligText, eligColor, 'Los bancos piden que la cuota no pase del ' + topeRatioPct + '% del sueldo que tenés en blanco') +
+      ind('Cuánto más gastás por mes comprando', difText, '#e8edf5', 'Cuota + impuestos + arreglos, menos el alquiler que te ahorrás. Las expensas no cuentan porque se pagan igual.') +
+      ind('Ahorros que te quedan después de comprar', emText, emColor, emHint) +
       '</div>';
   }
 
@@ -1566,25 +1611,24 @@ ejecutar_y_mostrar(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
     const med = Number(f.stress_med);
     const col = pct < 20 ? '#6fe0a0' : pct < 50 ? '#ffd43b' : '#ff6b6b';
     return '<div class="rs-stress-card">' +
-      '<div class="rs-stress-title">Estrés financiero · crédito UVA</div>' +
+      '<div class="rs-stress-title">¿Qué tan seguido la cuota te ahoga?</div>' +
       '<div class="rs-stress-row">' +
-        '<span class="rs-stress-label">Simulaciones con estrés</span>' +
+        '<span class="rs-stress-label">Futuros en los que en algún momento te ahoga</span>' +
         '<span class="rs-stress-val" style="color:' + col + '">' + pct.toFixed(0) + '%</span>' +
       '</div>' +
       '<div class="rs-stress-row">' +
-        '<span class="rs-stress-label">Meses típicos bajo estrés</span>' +
+        '<span class="rs-stress-label">Tiempo típico pasándola mal</span>' +
         '<span class="rs-stress-val" style="color:' + col + '">' + med.toFixed(1) + '% del plazo</span>' +
       '</div>' +
-      '<div class="rs-stress-hint">El estrés ocurre cuando la cuota supera el ' +
-        (40 * 100).toFixed(0) + '% del ingreso. Alta exposición indica riesgo de mora o venta forzada.</div>' +
+      '<div class="rs-stress-hint">"Te ahoga" quiere decir que la cuota pasa del 40% de tu sueldo, o que te tuviste que endeudar para pagarla. Si pasa seguido, hay riesgo de atrasarte o de tener que vender.</div>' +
       '</div>';
   }
 
   function renderBreakevenCard(f) {
     if (f.ano === 'nunca') {
-      return '<div class="rs-breakeven-card">En la mayoría de los escenarios, alquilar e invertir supera a comprar durante todo el período analizado.</div>';
+      return '<div class="rs-breakeven-card">En la mayoría de los futuros que probamos, alquilar e invertir te deja mejor que comprar durante todo el período.</div>';
     }
-    return '<div class="rs-breakeven-card">A partir del <strong>año ' + escapeHtml(f.ano) + '</strong>, comprar empieza a ganarle a alquilar en la mayoría de los escenarios simulados.</div>';
+    return '<div class="rs-breakeven-card">A partir del <strong>año ' + escapeHtml(f.ano) + '</strong>, comprar empieza a ganarle a alquilar en la mayoría de los futuros que probamos.</div>';
   }
 
   function renderCheckpointsCard(f) {
@@ -1597,14 +1641,14 @@ ejecutar_y_mostrar(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
         const diff = Math.abs(cVal - aVal);
         years.push('<div class="rs-cp-row">' +
           '<span class="rs-cp-year">Año ' + y + '</span>' +
-          '<span class="rs-cp-val">Compra <strong>$' + Math.round(cVal).toLocaleString('en-US') + '</strong></span>' +
-          '<span class="rs-cp-val">Alquiler <strong>$' + Math.round(aVal).toLocaleString('en-US') + '</strong></span>' +
-          '<span class="rs-cp-badge rs-cp-badge-' + mejor + '">+$' + Math.round(diff).toLocaleString('en-US') + ' ' + (mejor === 'compra' ? 'compra' : 'alquiler') + '</span>' +
+          '<span class="rs-cp-val">Compra <strong>$' + Math.round(cVal).toLocaleString('es-AR') + '</strong></span>' +
+          '<span class="rs-cp-val">Alquiler <strong>$' + Math.round(aVal).toLocaleString('es-AR') + '</strong></span>' +
+          '<span class="rs-cp-badge rs-cp-badge-' + mejor + '">+$' + Math.round(diff).toLocaleString('es-AR') + ' ' + (mejor === 'compra' ? 'compra' : 'alquiler') + '</span>' +
           '</div>');
       }
     });
     if (years.length === 0) return '';
-    return '<div class="rs-checkpoints-card"><div class="rs-cp-title">Patrimonio mediano por hito (USD)</div>' + years.join('') + '</div>';
+    return '<div class="rs-checkpoints-card"><div class="rs-cp-title">Cuánto tendrías en un futuro típico (en dólares)</div>' + years.join('') + '</div>';
   }
 
   const CARD_RENDERERS = {
@@ -1697,6 +1741,18 @@ ejecutar_y_mostrar(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
   setMode(savedInputs && savedInputs.mode ? savedInputs.mode : "comprar");
 
   btn.addEventListener("click", async function () {
+    // If savings don't cover the down payment + closing costs, the purchase
+    // isn't possible: say so instead of simulating a house you can't buy.
+    if (currentMode === "comprar" && !alcanzaParaComprar()) {
+      updateDiaUno();
+      const codeArea = document.querySelector("#sim-app .qwebr-output-code-area");
+      const graphArea = document.querySelector("#sim-app .qwebr-output-graph-area");
+      if (codeArea) codeArea.innerHTML = "";
+      if (graphArea) graphArea.innerHTML = "";
+      status.textContent = "Con estos números no te alcanza para comprar. Arriba te mostramos qué podés cambiar.";
+      if (diaUnoCard) diaUnoCard.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
     btn.disabled = true;
     spinner.textContent = spinnerIcons[Math.floor(Math.random() * spinnerIcons.length)];
     spinner.classList.add("active");
@@ -1708,7 +1764,7 @@ ejecutar_y_mostrar(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
 
     const entry = getEditorEntry();
     if (!entry || typeof window.qwebrExecuteCode !== "function") {
-      status.textContent = "El motor aún está cargando, intenta de nuevo en unos segundos.";
+      status.textContent = "El motor aún está cargando, intentá de nuevo en unos segundos.";
       btn.disabled = false;
       spinner.classList.remove("active");
       return;
@@ -1724,7 +1780,7 @@ ejecutar_y_mostrar(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
       relocateGraphBlurbs();
       status.textContent = "Resultados generados.";
     } catch (e) {
-      status.textContent = "Ocurrió un error al calcular. Revisa 'Motor de simulación'.";
+      status.textContent = "Ocurrió un error al calcular. Recargá la página y probá de nuevo.";
       console.error(e);
     } finally {
       btn.disabled = false;
@@ -1738,23 +1794,27 @@ ejecutar_y_mostrar(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
 ---
 
 ::: {.callout-note collapse="true"}
-## ¿Qué incluye esta simulación? (click para expandir)
+## ¿Qué incluye esta simulación? (tocá para ver más)
 
 **Crédito UVA:** Cuota que ajusta por inflación argentina, sistema francés con tasa real configurable.
 
-**Crisis Argentinas:** 8% probabilidad anual de crisis con devaluación (+40%), caída de salarios (-20%), caída inmobiliaria (-25%), duración promedio de 18 meses.
+**Crisis argentinas:** Chance por año configurable (12% por defecto). Cada crisis dura entre unos meses y un año (9 meses en promedio). Todo se mide en dólares: el dólar pega un salto (30-65% en la mayoría de los casos), el sueldo en dólares baja un 5% por mes durante hasta 6 meses (hasta −26%) y el alquiler en dólares baja un 4% por mes, como pasó en 2002 y en 2018-2019. Cuando pasa la crisis, el sueldo y el alquiler se recuperan de a poco (1% por mes) y parte de la devaluación se revierte. La propiedad pierde un 25% de valor y la bolsa cae un 35%. A veces el gobierno congela el UVA unos meses.
 
-**Eventos de Vida:** Pérdida de empleo (5% anual), promociones (+20%), reparaciones mayores, problemas legales, no renovación de alquiler.
+**Eventos de vida:** Pérdida de empleo (5% anual), aumentos importantes (+20%), reparaciones mayores, problemas legales, no renovación del alquiler y mudanzas.
 
-**Inversiones:** Quien alquila invierte el dinero que no gastó en la compra en un fondo diversificado de acciones (similar al índice S&P 500 de EE.UU.), con un retorno esperado configurable y altibajos realistas. Incluye comportamiento de pánico en caídas (vender en el peor momento).
+**Sueldo:** Crece 3% por año por encima de la inflación, en promedio.
 
-**Impuestos:** ITI, Bienes Personales, ganancias de capital. Exención por vivienda única.
+**Inversiones:** Quien alquila invierte lo que no gastó en la compra en un fondo diversificado de acciones (tipo S&P 500), con retorno configurable y altibajos realistas. Incluye el pánico de vender en las caídas.
 
-**Ubicación:** CABA asume 3% apreciación anual en USD, GBA asume 1%.
+**Gastos e impuestos:** Escritura (10%), mantenimiento, impuesto inmobiliario y seguro a cargo del dueño, expensas para los dos. Un impuesto anual chico sobre lo que rinden las inversiones. Si no te alcanzan los ahorros para el anticipo y la escritura, lo que falta se cuenta como deuda.
+
+**Qué se compara:** Lo que tendrías al final (la casa más tus ahorros, menos lo que debés), sin vender la casa ni sacar las inversiones. Por eso no se descuentan los gastos de venta ni el impuesto al vender.
+
+**Ubicación y escenario:** La apreciación anual en USD depende del escenario macro. Con "Sigue como ahora": CABA 2,5%, GBA 0,5%.
 :::
 
 ::: {.callout-warning}
-## Disclaimer
-Este análisis es una herramienta de apoyo, no asesoramiento financiero. Los resultados son simulaciones basadas en supuestos que pueden no cumplirse. Consulte con un profesional antes de tomar decisiones.
+## Aviso
+Este análisis es una herramienta de apoyo, no asesoramiento financiero. Los resultados son simulaciones basadas en supuestos que pueden no cumplirse. Consultá con un profesional antes de tomar decisiones.
 :::
 
