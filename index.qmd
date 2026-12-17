@@ -888,14 +888,14 @@ message("Motor de simulación cargado")
 <div class="slider-grid" id="sliders-comprar">
 
 <div class="slider-group">
-<label for="sl-ahorros">Ahorros que tenés hoy <span class="slider-value" id="val-ahorros">$30.000</span></label>
-<input type="range" id="sl-ahorros" min="0" max="500000" step="1000" value="30000">
+<label for="sl-ahorros">Ahorros que tenés hoy <span class="slider-value" id="val-ahorros">$40.000</span></label>
+<input type="range" id="sl-ahorros" min="0" max="500000" step="1000" value="40000">
 <span class="hint">Todo lo que tenés juntado, en dólares</span>
 </div>
 
 <div class="slider-group">
-<label for="sl-salario">Sueldo mensual <span class="slider-value" id="val-salario">$2.333</span></label>
-<input type="range" id="sl-salario" min="300" max="20000" step="50" value="2333">
+<label for="sl-salario">Sueldo mensual <span class="slider-value" id="val-salario">$2.500</span></label>
+<input type="range" id="sl-salario" min="300" max="20000" step="50" value="2500">
 <span class="hint">Lo que te entra por mes en la mano (ya con descuentos), pasado a dólares</span>
 </div>
 
@@ -1082,8 +1082,8 @@ message("Motor de simulación cargado")
 <div id="sim-app">
 
 ```{webr-r}
-ahorros_actuales_usd       <- 30000
-salario_mensual_usd        <- 2333
+ahorros_actuales_usd       <- 40000
+salario_mensual_usd        <- 2500
 tasa_ahorro_pct            <- 0.50
 
 valor_propiedad_usd        <- 120000
@@ -1270,6 +1270,39 @@ ejecutar_y_mostrar(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
     return ahorros >= propiedad * (enganchePct + 0.10);
   }
 
+  // Same bank rule as the R engine: the first cuota can't be more than
+  // tope (25%, or 30% for public employees / CERA) of the monthly salary.
+  // Returns whether the bank would lend, and which settings would fix it.
+  function chequeoBanco() {
+    const salario     = Number(document.getElementById(sliders.salario.id).value);
+    const propiedad   = Number(document.getElementById(sliders.propiedad.id).value);
+    const enganchePct = Number(document.getElementById(sliders.enganche.id).value) / 100;
+    const plazoAnos   = Number(document.getElementById(sliders.plazo.id).value);
+    const r           = Number(document.getElementById(sliders.tasa_uva.id).value) / 100 / 12;
+    const tope        = document.getElementById("sl-empleado-publico").value === "1" ? 0.30 : 0.25;
+    const credito     = propiedad * (1 - enganchePct);
+    const n           = plazoAnos * 12;
+    const factor      = r > 0 ? r * Math.pow(1 + r, n) / (Math.pow(1 + r, n) - 1) : 1 / n;
+    const cuota       = credito * factor;
+    const ok          = credito <= 0 || cuota <= salario * tope + 1e-6;
+    const tips = [];
+    if (!ok) {
+      const cuotaMax   = salario * tope;
+      const creditoMax = cuotaMax / factor;
+      const propMax    = Math.floor(creditoMax / (1 - enganchePct) / 1000 + 1e-9) * 1000;
+      if (propMax >= 20000) tips.push("bajar el valor de la propiedad a " + fmt(propMax) + " o menos");
+      const engMin = Math.ceil((1 - creditoMax / propiedad) * 100 - 1e-9);
+      if (engMin <= 80) tips.push("subir el anticipo al " + engMin + "% o más (necesitás más ahorros)");
+      let plazoMin = null;
+      const k = cuotaMax / credito;
+      if (r > 0 && k > r) plazoMin = Math.ceil(Math.log(k / (k - r)) / Math.log(1 + r) / 12 - 1e-9);
+      else if (r === 0) plazoMin = Math.ceil(credito / cuotaMax / 12 - 1e-9);
+      if (plazoMin !== null && plazoMin <= 35) tips.push("alargar el crédito a " + plazoMin + " años o más");
+      tips.push("tener un sueldo de al menos " + fmt(Math.ceil(cuota / tope)) + " por mes");
+    }
+    return { ok: ok, cuota: cuota, salario: salario, topePct: Math.round(tope * 100), tips: tips };
+  }
+
   function updateDiaUno() {
     if (!diaUnoCard) return;
     if (currentMode !== "comprar") { diaUnoCard.style.display = "none"; return; }
@@ -1300,7 +1333,16 @@ ejecutar_y_mostrar(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
       row('Total recomendado', recomendado, alcanzaRec ? 'duno-ok' : 'duno-warn') +
       (!alcanzaMin ? '<div class="duno-alert">⚠ Con estos números no te alcanza para comprar: te faltan ' + fmt(minimo - ahorros) +
         ' para el anticipo y la escritura. ' + sugerenciasNoAlcanza(ahorros, propiedad, enganchePct, escrituraPct) + '</div>' :
-       !alcanzaRec ? '<div class="duno-alert-soft">Alcanzás para firmar, pero quedarías sin reserva de emergencia.</div>' : '');
+       !alcanzaRec ? '<div class="duno-alert-soft">Alcanzás para firmar, pero quedarías sin reserva de emergencia.</div>' : '') +
+      mensajeBanco();
+  }
+
+  function mensajeBanco() {
+    const b = chequeoBanco();
+    if (b.ok) return '';
+    return '<div class="duno-alert">⚠ El banco no te daría este crédito: la cuota sería de ' + fmt(b.cuota) +
+      ' por mes, y el banco no deja que pase del ' + b.topePct + '% de tu sueldo (' + fmt(b.salario * b.topePct / 100) +
+      '). Para que te lo den, podés ' + b.tips.join(', ').replace(/, ([^,]*)$/, ' o $1') + '.</div>';
   }
 
   // Preset buttons for investment return
@@ -1320,6 +1362,7 @@ ejecutar_y_mostrar(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
       document.querySelectorAll('#preset-empleo .preset-btn').forEach(function (b) { b.classList.remove('preset-active'); });
       btn.classList.add('preset-active');
       saveInputs();
+      updateDiaUno();
     });
   });
 
@@ -1743,13 +1786,15 @@ ejecutar_y_mostrar(ahorros_actuales_usd, salario_mensual_usd, tasa_ahorro_pct,
   btn.addEventListener("click", async function () {
     // If savings don't cover the down payment + closing costs, the purchase
     // isn't possible: say so instead of simulating a house you can't buy.
-    if (currentMode === "comprar" && !alcanzaParaComprar()) {
+    if (currentMode === "comprar" && (!alcanzaParaComprar() || !chequeoBanco().ok)) {
       updateDiaUno();
       const codeArea = document.querySelector("#sim-app .qwebr-output-code-area");
       const graphArea = document.querySelector("#sim-app .qwebr-output-graph-area");
       if (codeArea) codeArea.innerHTML = "";
       if (graphArea) graphArea.innerHTML = "";
-      status.textContent = "Con estos números no te alcanza para comprar. Arriba te mostramos qué podés cambiar.";
+      status.textContent = !alcanzaParaComprar()
+        ? "Con estos números no te alcanza para comprar. Arriba te mostramos qué podés cambiar."
+        : "Con estos números el banco no te da el crédito. Arriba te mostramos qué podés cambiar.";
       if (diaUnoCard) diaUnoCard.scrollIntoView({ behavior: "smooth", block: "center" });
       return;
     }
