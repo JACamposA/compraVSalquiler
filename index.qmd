@@ -1010,8 +1010,8 @@ message("Motor de simulación cargado")
 <div class="slider-grid" id="sliders-comprar">
 
 <div class="slider-group">
-<label for="sl-ahorros">Ahorros que tenés hoy <span class="slider-value" id="val-ahorros">US$ 40.000</span></label>
-<input type="range" id="sl-ahorros" min="0" max="500000" step="1000" value="40000">
+<label for="sl-ahorros">Ahorros que tenés hoy <span class="slider-value" id="val-ahorros">US$ 48.000</span></label>
+<input type="range" id="sl-ahorros" min="0" max="500000" step="1000" value="48000">
 <span class="hint">Todo lo que tenés juntado, en dólares</span>
 </div>
 
@@ -1028,8 +1028,8 @@ message("Motor de simulación cargado")
 </div>
 
 <div class="slider-group">
-<label for="sl-ahorro_mes">Cuánto ahorrás por mes hoy <span class="slider-value" id="val-ahorro_mes">US$ 600</span></label>
-<input type="range" id="sl-ahorro_mes" min="0" max="10000" step="50" value="600">
+<label for="sl-ahorro_mes">Cuánto ahorrás por mes hoy <span class="slider-value" id="val-ahorro_mes">US$ 1.250</span></label>
+<input type="range" id="sl-ahorro_mes" min="0" max="10000" step="50" value="1250">
 <span class="hint">Lo que te queda a fin de mes pagando el alquiler y todo lo demás (sumando a tu pareja). Si comprás, la cuota sale de esta plata más lo que hoy pagás de alquiler.</span>
 </div>
 
@@ -1064,14 +1064,14 @@ message("Motor de simulación cargado")
 </div>
 
 <div class="slider-group">
-<label for="sl-alquiler">Alquiler mensual <span class="slider-value" id="val-alquiler">US$ 440</span></label>
-<input type="range" id="sl-alquiler" min="100" max="5000" step="10" value="440">
+<label for="sl-alquiler">Alquiler mensual <span class="slider-value" id="val-alquiler">US$ 450</span></label>
+<input type="range" id="sl-alquiler" min="100" max="5000" step="10" value="450">
 <span class="hint">Lo que pagarías por alquilar un lugar parecido al que querés comprar, en dólares</span>
 </div>
 
 <div class="slider-group">
-<label for="sl-expensas">Expensas mensuales <span class="slider-value" id="val-expensas">US$ 200</span></label>
-<input type="range" id="sl-expensas" min="0" max="1500" step="25" value="200">
+<label for="sl-expensas">Expensas mensuales <span class="slider-value" id="val-expensas">US$ 125</span></label>
+<input type="range" id="sl-expensas" min="0" max="1500" step="25" value="125">
 <span class="hint">Se pagan igual si alquilás o si comprás. En CABA, un 2 ambientes suele pagar entre 200 y 400 dólares por mes.</span>
 </div>
 
@@ -1234,17 +1234,17 @@ message("Motor de simulación cargado")
 <div id="sim-app">
 
 ```{webr-r}
-ahorros_actuales_usd       <- 40000
+ahorros_actuales_usd       <- 48000
 salario_mensual_usd        <- 2500
-tasa_ahorro_pct            <- 0.496
+tasa_ahorro_pct            <- 0.73
 
 valor_propiedad_usd        <- 120000
 enganche_pct               <- 0.20
 plazo_anos                 <- 25
 tasa_real_uva_anual        <- 0.06
 
-alquiler_mensual_usd       <- 440
-expensas_mensual_usd       <- 200
+alquiler_mensual_usd       <- 450
+expensas_mensual_usd       <- 125
 
 ubicacion                  <- "GBA"
 rendimiento_inversiones    <- 0.07
