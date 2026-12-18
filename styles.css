@@ -915,3 +915,126 @@ body.quarto-light #sim-app .qwebr-output-code-area code.qwebr-output-code-stdout
   opacity: 0.7;
   font-size: 0.8rem;
 }
+
+/* =====================================================================
+   REDESIGN LAYER (fork, dark): whole page. Flat sections + rules instead of
+   floating rounded cards; celeste = comprar, sol de mayo = alquilar.
+   ===================================================================== */
+@import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,400..800&display=swap');
+
+:root {
+  --bg: #0d1620;
+  --ink: #e6edf3;
+  --muted: #8fa1b2;
+  --line: #2a3a4a;
+  --accent: #5aa7e6;
+  --accent-2: #f0b429;
+  --accent-grad: #5aa7e6;
+  --border: #2a3a4a;
+  --font-d: 'Bricolage Grotesque', 'Segoe UI', system-ui, sans-serif;
+}
+body, body.quarto-light {
+  font-family: var(--font-d);
+  /* original photo background (bg-desktop/bg-mobile + dark overlay) is kept from the rules above */
+  background-color: var(--bg);
+  color: var(--ink); font-variant-numeric: tabular-nums;
+}
+#quarto-content > * { max-width: 62rem; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+/* Hero */
+.app-hero { background: transparent; color: var(--ink); border: 0; border-radius: 0; box-shadow: none; padding: 1.5rem 0 2rem; margin-bottom: 1rem; overflow: visible; }
+.app-hero::before, .app-hero::after { display: none; }
+.app-hero h1 { font-stretch: 75%; font-weight: 800; letter-spacing: -.015em; line-height: .98; font-size: clamp(2.5rem, 8vw, 5.25rem); color: var(--ink); max-width: 14ch; margin: 0 0 1rem; }
+.app-hero p { color: var(--muted); font-size: 1.125rem; max-width: 52ch; line-height: 1.5; }
+.hero-fan { width: 100%; height: auto; max-height: 9rem; margin-top: 1.5rem; display: block; }
+.hero-fan .banda-c { fill: #5aa7e6; opacity: .22; }
+.hero-fan .banda-a { fill: #f0b429; opacity: .22; }
+.hero-fan path.l { fill: none; stroke-width: 3; stroke-linecap: round; stroke-dasharray: 1; stroke-dashoffset: 1; animation: hero-trazo 1.4s ease-out forwards; }
+@keyframes hero-trazo { to { stroke-dashoffset: 0; } }
+@media (prefers-reduced-motion: reduce) { .hero-fan path.l { animation: none; stroke-dashoffset: 0; } }
+
+/* Panels: flat, ruled */
+.app-card { background: transparent; color: var(--ink); border: 0; border-top: 2px solid var(--ink); border-radius: 0; box-shadow: none; padding: 1.4rem 0 1rem; margin-bottom: 1.2rem; }
+.app-section-title { font-stretch: 80%; font-weight: 700; font-size: 1.5rem; margin-bottom: 1.4rem; color: var(--ink); }
+.app-section-title .dot { display: none; }
+
+/* Mode toggle: plain tabs */
+.mode-toggle { justify-content: flex-start; gap: 1.75rem; }
+.mode-toggle-btn { background: none; border: 0; border-bottom: 3px solid transparent; border-radius: 0; color: var(--muted); font-family: inherit; font-size: 1.125rem; font-weight: 600; padding: .25rem 0; }
+.mode-toggle-btn:hover { border-color: var(--line); color: var(--ink); }
+.mode-toggle-btn.active { background: none; color: var(--ink); border-bottom-color: var(--accent); box-shadow: none; }
+
+/* Sliders */
+.slider-group label { color: var(--ink); font-weight: 600; }
+.slider-group .hint { color: var(--muted); font-size: .8125rem; }
+.slider-value { color: var(--accent); background: none; padding: 0; font-size: 1.25rem; font-stretch: 80%; }
+input[type="range"] { height: 6px; background: linear-gradient(90deg, var(--accent) 0%, var(--accent) var(--fill, 50%), var(--line) var(--fill, 50%), var(--line) 100%); }
+input[type="range"]::-webkit-slider-runnable-track { height: 6px; background: linear-gradient(90deg, var(--accent) 0%, var(--accent) var(--fill, 50%), var(--line) var(--fill, 50%), var(--line) 100%); }
+input[type="range"]::-moz-range-track { height: 6px; background: linear-gradient(90deg, var(--accent) 0%, var(--accent) var(--fill, 50%), var(--line) var(--fill, 50%), var(--line) 100%); }
+input[type="range"]::-webkit-slider-thumb { margin-top: -8px; background: var(--bg); box-shadow: none; border-color: var(--accent); }
+input[type="range"]::-moz-range-thumb { background: var(--bg); box-shadow: none; border-color: var(--accent); }
+select.app-select { background: #14212e; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; font-family: inherit; }
+
+/* Presets, summary, button */
+.preset-btn { border-color: var(--line); color: var(--muted); border-radius: 6px; font-family: inherit; }
+.preset-btn:hover { background: #14212e; color: var(--ink); border-color: var(--accent); }
+.preset-btn.preset-active { background: var(--accent); color: #0d1620; border-color: var(--accent); }
+.dia-uno-card { background: #12202d; border: 0; border-left: 4px solid var(--accent); border-radius: 0; }
+.duno-title { color: var(--accent); text-transform: none; letter-spacing: 0; font-size: .95rem; }
+.duno-title .dot { background: var(--accent); }
+.duno-row { color: var(--muted); border-bottom-color: var(--line); }
+.duno-row strong { color: var(--ink); }
+#btn-calcular { background: var(--accent); color: #0d1620; border-radius: 6px; font-family: inherit; box-shadow: none; }
+
+/* Results console: flat on the page, no dark box inside a dark page */
+#sim-app .qwebr-output-code-area { background: transparent; border-radius: 0; box-shadow: none; padding: 1rem 0; border-top: 2px solid var(--ink); }
+#sim-app .qwebr-output-code-area pre { font-family: var(--font-d); font-size: .95rem; }
+#sim-app .qwebr-output-code-area .rs-heading, #sim-app .qwebr-output-code-area .rs-section-label,
+#sim-app .qwebr-output-code-area .rs-card-title, #sim-app .qwebr-output-code-area .rs-config-item strong,
+#sim-app .qwebr-output-code-area .rs-ind-value { font-family: var(--font-d); }
+#sim-app .qwebr-output-code-area .rs-rule-strong { background: var(--ink); border-radius: 0; height: 2px; }
+#sim-app .qwebr-output-code-area .rs-card, #sim-app .qwebr-output-code-area .rs-reco-card,
+#sim-app .qwebr-output-code-area .rs-config-card, #sim-app .qwebr-output-code-area .rs-ind-item,
+#sim-app .qwebr-output-code-area .rs-checkpoints-card, .rs-stress-card {
+  background: transparent; border: 0; border-top: 1px solid var(--line); border-radius: 0; padding: .9rem 0; font-family: var(--font-d);
+}
+#sim-app .qwebr-output-code-area .rs-card-compra { border-left: 0; border-top: 4px solid var(--accent); }
+#sim-app .qwebr-output-code-area .rs-card-alquiler { border-left: 0; border-top: 4px solid var(--accent-2); }
+#sim-app .qwebr-output-code-area .rs-card-row { border-bottom: 1px solid var(--line); }
+#sim-app .qwebr-output-code-area .rs-config-item span, #sim-app .qwebr-output-code-area .rs-ind-label { text-transform: none; letter-spacing: 0; font-size: .8125rem; }
+#sim-app .qwebr-output-code-area .rs-ind-value { font-size: 1.5rem; font-stretch: 80%; }
+/* Verdict: a big label, not a pill */
+#sim-app .qwebr-output-code-area .rs-badge { border-radius: 0; font-size: 1.75rem; font-stretch: 75%; letter-spacing: -.01em; padding: 0; background: none; }
+#sim-app .qwebr-output-code-area .rs-badge-comprar { background: none; color: var(--accent); }
+#sim-app .qwebr-output-code-area .rs-badge-alquilar { background: none; color: var(--accent-2); }
+#sim-app .qwebr-output-code-area .rs-badge-empate { background: none; color: var(--ink); }
+#sim-app .qwebr-output-code-area .rs-breakeven-card, #sim-app .qwebr-output-code-area .rs-no-califica-banner { border-radius: 0; }
+#sim-app .qwebr-output-code-area .rs-cp-badge-compra { background: rgba(90,167,230,.2); color: var(--accent); }
+#sim-app .qwebr-output-code-area .rs-cp-badge-alquiler { background: rgba(240,180,41,.2); color: var(--accent-2); }
+
+/* Charts: no frames */
+#sim-app .qwebr-output-graph-area figure.qwebr-canvas-image { background: transparent; border: 0; box-shadow: none; padding: 0; border-radius: 0; }
+#sim-app .qwebr-output-graph-area figure.qwebr-canvas-image canvas { border-radius: 0; }
+#sim-app .qwebr-output-graph-area img { background: transparent; box-shadow: none; border-radius: 0; padding: 0; }
+#sim-app .qwebr-output-graph-area .rs-graph-blurb { background: transparent; border: 0; border-left: 4px solid var(--accent); border-radius: 0; font-family: var(--font-d); }
+
+/* Explainers / glossary */
+.callout { background: transparent !important; border-radius: 0 !important; box-shadow: none !important; border-top: 1px solid var(--line) !important; border-right: 0 !important; border-bottom: 1px solid var(--line) !important; }
+.avanzado-toggle { border-radius: 6px; font-family: inherit; }
+
+/* ---- Panels share the output's solid navy so text/toggles/sliders sit on the same surface as the charts ---- */
+.app-hero, .app-card, #sim-app .qwebr-output-code-area, .callout {
+  background: #0d1620 !important;
+  padding-left: 1.5rem; padding-right: 1.5rem;
+}
+.app-hero { padding-top: 2rem; padding-bottom: 2rem; }
+
+/* ---- Gap + rounded corners between panels ---- */
+.app-hero, .app-card, #sim-app .qwebr-output-code-area, .callout {
+  border-radius: 18px !important;
+  margin-bottom: 1rem;
+  border-top: 0 !important;
+  overflow: hidden;
+}
+.app-card, #sim-app .qwebr-output-code-area { padding-top: 1.4rem; padding-bottom: 1.2rem; }
