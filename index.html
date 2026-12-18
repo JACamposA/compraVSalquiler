@@ -66,7 +66,7 @@ ul.task-list li input[type="checkbox"] {
 <link href="site_libs/quarto-html/quarto-syntax-highlighting-c65da67e2ccd7271deb104e05bb4b4d6.css" rel="stylesheet" id="quarto-text-highlighting-styles">
 <script src="site_libs/bootstrap/bootstrap.min.js"></script>
 <link href="site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="site_libs/bootstrap/bootstrap-620712f5c59ac7bf34b25516d5801695.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<link href="site_libs/bootstrap/bootstrap-475f38bab03c86aed2ad222733ab9494.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
 <script id="quarto-search-options" type="application/json">{
   "location": "sidebar",
   "copy-button": false,
@@ -2684,7 +2684,7 @@ Calcular
     function ind(label, value, color, hint) {
       return '<div class="rs-ind-item">' +
         '<span class="rs-ind-label">' + escapeHtml(label) + '</span>' +
-        '<span class="rs-ind-value" style="color:' + color + '">' + escapeHtml(value) + '</span>' +
+        '<span class="rs-ind-value' + (String(value).length > 12 ? ' rs-ind-long' : '') + '" style="color:' + color + '">' + escapeHtml(value) + '</span>' +
         '<span class="rs-ind-hint">' + escapeHtml(hint) + '</span>' +
         '</div>';
     }

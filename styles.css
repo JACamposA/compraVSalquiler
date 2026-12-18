@@ -1038,3 +1038,10 @@ select.app-select { background: #14212e; color: var(--ink); border: 1px solid va
   overflow: hidden;
 }
 .app-card, #sim-app .qwebr-output-code-area { padding-top: 1.4rem; padding-bottom: 1.2rem; }
+
+/* Long indicator values (sentences like "Si. La cuota es el 24,7%...") stay text-sized; short numbers stay big. */
+#sim-app .qwebr-output-code-area .rs-ind-value.rs-ind-long { font-size: 1.05rem; font-stretch: 100%; line-height: 1.3; }
+
+/* Chart blurbs and charts get the same navy panel as the rest (they sat on the photo) */
+#sim-app .qwebr-output-graph-area .rs-graph-blurb { background: #0d1620; border-radius: 18px; border-left: 4px solid var(--accent); padding: 1rem 1.3rem; margin: 1rem 0 .6rem; }
+#sim-app .qwebr-output-graph-area figure.qwebr-canvas-image canvas { border-radius: 18px; }
