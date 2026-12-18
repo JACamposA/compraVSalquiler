@@ -2664,7 +2664,7 @@ Calcular
     function ind(label, value, color, hint) {
       return '<div class="rs-ind-item">' +
         '<span class="rs-ind-label">' + escapeHtml(label) + '</span>' +
-        '<span class="rs-ind-value" style="color:' + color + '">' + escapeHtml(value) + '</span>' +
+        '<span class="rs-ind-value' + (String(value).length > 12 ? ' rs-ind-long' : '') + '" style="color:' + color + '">' + escapeHtml(value) + '</span>' +
         '<span class="rs-ind-hint">' + escapeHtml(hint) + '</span>' +
         '</div>';
     }
